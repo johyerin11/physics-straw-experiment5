@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>충격량과 운동량 시뮬레이션</title>
+  <!-- React 및 Tailwind CSS 로드 -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // 아이콘 컴포넌트 (외부 라이브러리 의존성을 없애기 위해 SVG로 대체)
+    const Play = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>;
+    const RotateCcw = () => <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>;
+    const Info = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 mt-0.5 text-blue-500"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>;
+    const Target = () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-blue-500"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>;
+    const History = () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-500"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>;
+
+    // 물리 시뮬레이션 상수
+    const GRAVITY = 9.8; // 중력 가속도 (m/s^2)
+    const MASS = 0.01; // 면봉의 질량 (kg) - 10g
+    const FORCE = 0.5; // 부는 힘 (N)
+    const HEIGHT = 1.5; // 발사 높이 (m)
+    const SCALE = 120; // 화면 픽셀 스케일 (1m = 120px)
+    const X0 = 60; // 발사 시작점 X 좌표
+    const Y0 = 80; // 발사 시작점 Y 좌표
+    const CANVAS_W = 800; // 캔버스 너비
+    const CANVAS_H = 320; // 캔버스 높이
+
+    function App() {
+      const [strawLength, setStrawLength] = useState(50); // 빨대 길이 (cm)
+      const [swabPosition, setSwabPosition] = useState(0); // 면봉 위치 (cm)
+      const [records, setRecords] = useState([]); // 누적 기록
+      const [status, setStatus] = useState('idle'); // 'idle' | 'running' | 'done'
+      
+      const canvasRef = useRef(null);
+      const animRef = useRef(null);
+
+      // 빨대 길이가 변경될 때 면봉 위치가 빨대 길이를 넘지 않도록 조정
+      const handleStrawLengthChange = (e) => {
+        const val = Number(e.target.value);
+        setStrawLength(val);
+        if (swabPosition > val) setSwabPosition(val);
+        if (status === 'done') setStatus('idle');
+      };
+
+      const handleSwabPositionChange = (e) => {
+        setSwabPosition(Number(e.target.value));
+        if (status === 'done') setStatus('idle');
+      };
+
+      const handleReset = () => {
+        setStatus('idle');
+        setStrawLength(50);
+        setSwabPosition(0);
+        setRecords([]);
+      };
+
+      // 캔버스 그리기 함수
+      const drawCanvas = (ctx, currentX, currentY, trace = []) => {
+        ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+        
+        // 배경 (하늘과 땅)
+        ctx.fillStyle = '#f0f9ff'; // 맑은 하늘색
+        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        ctx.fillStyle = '#86efac'; // 잔디색
+        const groundY = Y0 + HEIGHT * SCALE;
+        ctx.fillRect(0, groundY, CANVAS_W, CANVAS_H - groundY);
+
+        // 부는 사람 (아이콘 형태)
+        ctx.fillStyle = '#fcd34d'; // 노란색 얼굴
+        ctx.beginPath();
+        ctx.arc(X0 - 20, Y0, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#334155';
+        ctx.font = '12px sans-serif';
+        ctx.fillText("Blower", X0 - 35, Y0 - 30);
+
+        // 빨대 그리기
+        const strawPxLength = (strawLength / 100) * SCALE;
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.4)';
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = 3;
+        ctx.fillRect(X0, Y0 - 8, strawPxLength, 16);
+        ctx.strokeRect(X0, Y0 - 8, strawPxLength, 16);
+
+        // 궤적 그리기
+        if (trace.length > 0) {
+          ctx.beginPath();
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.5)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.moveTo(trace[0].x, trace[0].y);
+          for (let i = 1; i < trace.length; i++) {
+            ctx.lineTo(trace[i].x, trace[i].y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // 면봉 그리기
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(currentX, currentY, 6, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(currentX - 12, currentY - 2, 10, 4);
+
+        // 거리 눈금선
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '12px sans-serif';
+        for (let m = 1; m <= 6; m++) {
+          const markX = X0 + m * SCALE;
+          if (markX < CANVAS_W) {
+            ctx.beginPath();
+            ctx.moveTo(markX, groundY);
+            ctx.lineTo(markX, groundY - 5);
+            ctx.stroke();
+            ctx.fillText(`${m}m`, markX - 10, groundY + 15);
+          }
+        }
+      };
+
+      // 초기 상태 그리기
+      useEffect(() => {
+        if (status === 'idle') {
+          const ctx = canvasRef.current.getContext('2d');
+          const startX = X0 + (swabPosition / 100) * SCALE;
+          drawCanvas(ctx, startX, Y0);
+        }
+      }, [strawLength, swabPosition, status]);
+
+      useEffect(() => {
+        return () => {
+          if (animRef.current) cancelAnimationFrame(animRef.current);
+        };
+      }, []);
+
+      // 발사 로직
+      const handleFire = () => {
+        if (status === 'running') return;
+        setStatus('running');
+
+        const L_m = strawLength / 100;
+        const P_m = swabPosition / 100;
+        const d = L_m - P_m;
+        const a = FORCE / MASS;
+        
+        const t_inside = d > 0 ? Math.sqrt((2 * d) / a) : 0;
+        const v_exit = a * t_inside;
+        const impulse = FORCE * t_inside; 
+        const t_outside = Math.sqrt((2 * HEIGHT) / GRAVITY);
+        const total_time = t_inside + t_outside;
+        const flight_distance = v_exit * t_outside;
+
+        const startX = X0 + P_m * SCALE;
+        const exitX = X0 + L_m * SCALE;
+        
+        let startTime = performance.now();
+        const trace = [];
+
+        const loop = (timestamp) => {
+          const elapsed = (timestamp - startTime) / 1000; 
+          const simTime = elapsed * 1.2;
+
+          let currentX = startX;
+          let currentY = Y0;
+
+          if (simTime <= t_inside) {
+            const travel = 0.5 * a * simTime * simTime;
+            currentX = startX + travel * SCALE;
+          } else if (simTime <= total_time) {
+            const t_out = simTime - t_inside;
+            currentX = exitX + (v_exit * t_out) * SCALE;
+            currentY = Y0 + (0.5 * GRAVITY * t_out * t_out) * SCALE;
+            
+            if (Math.random() < 0.3) {
+              trace.push({ x: currentX, y: currentY });
+            }
+          } else {
+            currentX = exitX + (v_exit * t_outside) * SCALE;
+            currentY = Y0 + HEIGHT * SCALE;
+            trace.push({ x: currentX, y: currentY });
+            
+            const ctx = canvasRef.current.getContext('2d');
+            drawCanvas(ctx, currentX, currentY, trace);
+            
+            setRecords(prev => [{
+              id: Date.now(),
+              attempt: prev.length + 1,
+              strawLen: strawLength,
+              swabPos: swabPosition,
+              effectiveD: (d * 100).toFixed(1),
+              velocity: v_exit.toFixed(2),
+              impulse: impulse.toFixed(4),
+              distance: flight_distance.toFixed(2)
+            }, ...prev]);
+
+            setStatus('done');
+            return;
+          }
+
+          const ctx = canvasRef.current.getContext('2d');
+          drawCanvas(ctx, currentX, currentY, trace);
+          animRef.current = requestAnimationFrame(loop);
+        };
+
+        animRef.current = requestAnimationFrame(loop);
+      };
+
+      return (
+        <div className="min-h-screen p-4 md:p-8 font-sans text-slate-800">
+          <div className="max-w-5xl mx-auto space-y-6">
+            
+            {/* 헤더 섹션 */}
+            <header className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+              <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2 mb-3">
+                <Target />
+                통합과학: 충격량과 운동량 시뮬레이션
+              </h1>
+              <div className="bg-blue-50 text-blue-800 p-4 rounded-xl text-sm leading-relaxed flex gap-3">
+                <Info />
+                <div>
+                  <p className="font-semibold mb-1">[원리 이해하기]</p>
+                  <p>부는 힘(F)이 일정할 때, 빨대가 길고 면봉을 입구 쪽에 놓을수록 <strong>힘을 받는 시간(Δt)</strong>이 길어집니다.</p>
+                  <p>충격량(I = F × Δt)이 커지면 면봉의 운동량 변화량(Δp = m × Δv)도 커져서 면봉이 더 빠르고 멀리 날아갑니다.</p>
+                </div>
+              </div>
+            </header>
+
+            {/* 메인 시뮬레이션 영역 */}
+            <div className="grid md:grid-cols-3 gap-6">
+              
+              {/* 컨트롤 패널 */}
+              <div className="md:col-span-1 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-6">
+                <h2 className="font-bold text-lg mb-4 border-b pb-2">실험 조건 설정</h2>
+                
+                <div className="space-y-3">
+                  <label className="flex justify-between text-sm font-medium">
+                    <span>빨대의 길이 (L)</span>
+                    <span className="text-blue-600">{strawLength} cm</span>
+                  </label>
+                  <input 
+                    type="range" 
+                    min="10" max="100" step="5"
+                    value={strawLength}
+                    onChange={handleStrawLengthChange}
+                    disabled={status === 'running'}
+                    className="w-full accent-blue-500"
+                  />
+                  <p className="text-xs text-slate-400">10cm ~ 100cm 사이로 조절</p>
+                </div>
+
+                <div className="space-y-3">
+                  <label className="flex justify-between text-sm font-medium">
+                    <span>면봉 시작 위치 (P)</span>
+                    <span className="text-red-500">{swabPosition} cm</span>
+                  </label>
+                  <input 
+                    type="range" 
+                    min="0" max={strawLength} step="1"
+                    value={swabPosition}
+                    onChange={handleSwabPositionChange}
+                    disabled={status === 'running'}
+                    className="w-full accent-red-500"
+                  />
+                  <p className="text-xs text-slate-400">0cm(입구) ~ 빨대 끝 사이</p>
+                </div>
+
+                <div className="pt-4 border-t space-y-3">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-slate-600">힘을 받는 실제 거리 (d)</span>
+                    <span className="font-semibold text-indigo-600">{strawLength - swabPosition} cm</span>
+                  </div>
+                  <button 
+                    onClick={handleFire}
+                    disabled={status === 'running'}
+                    className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white rounded-xl font-bold flex justify-center items-center gap-2 transition-colors"
+                  >
+                    <Play />
+                    {status === 'running' ? '발사 중...' : '발사하기'}
+                  </button>
+                  
+                  <button 
+                    onClick={() => setStatus('idle')}
+                    disabled={status !== 'done'}
+                    className="w-full py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-xl font-medium flex justify-center items-center gap-2 transition-colors"
+                  >
+                    <RotateCcw />
+                    다시 준비
+                  </button>
+                </div>
+              </div>
+
+              {/* 캔버스 화면 */}
+              <div className="md:col-span-2 bg-white p-2 rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col justify-center">
+                 <div className="overflow-x-auto">
+                    <canvas 
+                      ref={canvasRef} 
+                      width={CANVAS_W} 
+                      height={CANVAS_H} 
+                      className="rounded-xl mx-auto block max-w-full h-auto bg-slate-50"
+                      style={{ minWidth: `${CANVAS_W}px` }}
+                    />
+                 </div>
+                 <p className="text-center text-xs text-slate-400 mt-2">
+                   * 시각적 이해를 돕기 위해 크기와 속도를 조정한 시뮬레이션입니다. (바람의 힘: 0.5N, 면봉 질량: 10g)
+                 </p>
+              </div>
+            </div>
+
+            {/* 기록 테이블 */}
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="font-bold text-lg flex items-center gap-2">
+                  <History />
+                  발사 기록 비교
+                </h2>
+                <button onClick={handleReset} className="text-sm text-red-500 hover:underline">
+                  기록 전체 초기화
+                </button>
+              </div>
+              
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left border-collapse min-w-[600px]">
+                  <thead className="bg-slate-100 text-slate-600 font-semibold border-b-2 border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">시도</th>
+                      <th className="py-3 px-4">빨대 길이 (cm)</th>
+                      <th className="py-3 px-4">면봉 위치 (cm)</th>
+                      <th className="py-3 px-4 text-blue-600">이동 거리 (cm)</th>
+                      <th className="py-3 px-4 text-indigo-600">충격량 (N·s)</th>
+                      <th className="py-3 px-4 text-green-600">입구 속력 (m/s)</th>
+                      <th className="py-3 px-4 text-orange-600">비행 거리 (m)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {records.length === 0 ? (
+                      <tr>
+                        <td colSpan="7" className="py-8 text-center text-slate-400">
+                          아직 실험 기록이 없습니다. 발사 버튼을 눌러보세요.
+                        </td>
+                      </tr>
+                    ) : (
+                      records.map((record, index) => (
+                        <tr key={record.id} className={`border-b hover:bg-slate-50 ${index === 0 ? 'bg-blue-50/50' : ''}`}>
+                          <td className="py-3 px-4 font-medium">{record.attempt}</td>
+                          <td className="py-3 px-4">{record.strawLen}</td>
+                          <td className="py-3 px-4">{record.swabPos}</td>
+                          <td className="py-3 px-4 font-bold text-blue-600">{record.effectiveD}</td>
+                          <td className="py-3 px-4 font-bold text-indigo-600">{record.impulse}</td>
+                          <td className="py-3 px-4 text-green-600">{record.velocity}</td>
+                          <td className="py-3 px-4 font-bold text-orange-600">{record.distance}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      );
+    }
+
+    // 렌더링
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
